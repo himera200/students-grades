@@ -1,3 +1,164 @@
+"""Экспорт данных из БД в JSON, CSV, XML и YAML (лабораторная работа 5).
+
+Запуск из корня проекта:
+    python -m src.students_grades.export_data
+
+Файлы создаются в папке out/. Чтобы выгрузить другую таблицу, достаточно
+заменить SQL-запрос и названия тегов в блоке «Настройки» ниже.
+Правило вложенности: колонка вида  "группа__поле"  попадает во вложенный
+объект «группа» (например, "user__surname" -> {"user": {"surname": ...}}).
+"""
+import csv
+import json
+import sqlite3
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import yaml
+
+from src.students_grades.database.database import get_connection, init_db
+
+# ---------- Настройки ----------
+OUT_DIR = Path("out")
+ROOT_TAG = "students"   # корневой тег в XML
+ITEM_TAG = "student"    # тег одной записи в XML
+
+QUERY = """
+SELECT
+    s.student_id          AS id,
+    s.record_book_number  AS record_book_number,
+    u.surname             AS user__surname,
+    u.name                AS user__name,
+    u.patronymic          AS user__patronymic,
+    u.email               AS user__email,
+    u.login               AS user__login,
+    g.name                AS group__name,
+    g.course              AS group__course,
+    g.faculty             AS group__faculty
+FROM students s
+JOIN users u          ON u.user_id  = s.user_id
+JOIN student_groups g ON g.group_id = s.group_id
+ORDER BY s.student_id
+"""
+# --------------------------------
+
+SEP = "__"
+
+
+def fetch_rows(query: str) -> list[dict]:
+    """Выполняет SQL-запрос и возвращает записи со вложенными объектами."""
+    conn = get_connection()
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(query).fetchall()
+    finally:
+        conn.close()
+    return [_nest(dict(row)) for row in rows]
+
+
+def _nest(flat: dict) -> dict:
+    result = {}
+    for key, value in flat.items():
+        parts = key.split(SEP)
+        node = result
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        node[parts[-1]] = value
+    return result
+
+
+def _flatten(record: dict, prefix: str = "") -> dict:
+    """Для CSV: вложенные поля объединяются в одну строку (user_surname)."""
+    flat = {}
+    for key, value in record.items():
+        name = f"{prefix}{key}"
+        if isinstance(value, dict):
+            flat.update(_flatten(value, f"{name}_"))
+        elif isinstance(value, list):
+            flat[name] = ";".join(str(v) for v in value)
+        else:
+            flat[name] = value
+    return flat
+
+
+def _to_xml(parent: ET.Element, tag: str, value) -> None:
+    element = ET.SubElement(parent, tag)
+    if isinstance(value, dict):
+        for key, val in value.items():
+            _to_xml(element, key, val)
+    elif isinstance(value, list):
+        for item in value:
+            _to_xml(element, "item", item)
+    elif value is not None:
+        element.text = str(value)
+
+
+def save_json(data: list[dict], path: Path) -> None:
+    with open(path, "w", encoding="utf-8") as file:
+        json.dump(data, file, ensure_ascii=False, indent=2)
+
+
+def save_csv(data: list[dict], path: Path) -> None:
+    flat = [_flatten(record) for record in data]
+    fields = list(flat[0].keys()) if flat else []
+    # utf-8-sig, чтобы Excel правильно показал кириллицу
+    with open(path, "w", encoding="utf-8-sig", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(flat)
+
+
+def save_xml(data: list[dict], path: Path) -> None:
+    root = ET.Element(ROOT_TAG)
+    for record in data:
+        _to_xml(root, ITEM_TAG, record)
+    ET.indent(root, space="  ")
+    ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+
+
+def save_yaml(data: list[dict], path: Path) -> None:
+    with open(path, "w", encoding="utf-8") as file:
+        yaml.safe_dump(data, file, allow_unicode=True, sort_keys=False)
+
+
+def export_all(data: list[dict], out_dir: Path = OUT_DIR) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    save_json(data, out_dir / "data.json")
+    save_csv(data, out_dir / "data.csv")
+    save_xml(data, out_dir / "data.xml")
+    save_yaml(data, out_dir / "data.yaml")
+
+
+def main():
+    init_db()
+    data = fetch_rows(QUERY)
+    export_all(data)
+    print(f"Выгружено записей: {len(data)}. Файлы сохранены в папке {OUT_DIR}/")
+
+
+if __name__ == "__main__":
+    main()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 /*
 **************************************************************************
 * Нижегородский государственный технический университет *
